@@ -19,7 +19,8 @@ def test_comments_line_numbers_and_checksums_are_ignored():
 def test_relative_and_inch_give_the_same_path():
     a = parse("G21 G90\nG1 X25.4 Y12.7 F600\nG1 X50.8\n")
     b = parse("G20 G91\nG1 X1 Y0.5 F23.62204724\nG1 X1\n")
-    assert [m.end for m in a.moves] == pytest.approx([m.end for m in b.moves])
+    flat = lambda p: [c for m in p.moves for c in m.end]
+    assert flat(a) == pytest.approx(flat(b))
     assert b.moves[0].feed == pytest.approx(600, rel=1e-8)
 
 
