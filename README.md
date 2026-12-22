@@ -1,0 +1,78 @@
+# gcode-check — read a G-code program before the machine does
+
+![tests](https://github.com/tunassahin/gcode-check/actions/workflows/tests.yml/badge.svg)
+
+A small, tested Python library and command-line tool that **reads G-code the way a controller does**, flags the mistakes that waste stock or crash a tool, and **estimates the run time with acceleration and cornering**, not just length ÷ feed. It works for CNC mills and routers, lasers and 3D printers. No dependencies.
+
+Try it in the browser at [tunasahin.com/projects/gcode-check](https://tunasahin.com/projects/gcode-check/): drop a file and the page reads, checks and times it locally (nothing is uploaded), with the toolpath drawn and the issues marked.
+
+![gear toolpath coloured by planned speed, and the speed profile](docs/gcode.png)
+
+*A 20-tooth gear outline for a laser, exported as 0.2 mm straight segments (as many CAM programs do). Programmed at 6000 mm/min, the machine never gets above about 2600: every tiny corner is a junction it has to slow down for. Planned: 14.6 s. Length ÷ feed: 5.5 s.*
+
+## The worked example
+
+`python example.py` times the three programs in [`examples/`](examples) on different machines:
+
+| Program | Machine | Planned | Length ÷ feed | Ratio |
+|---|---|---|---|---|
+| gear outline, 0.2 mm segments, F6000 | laser, a = 500 mm/s² | 14.6 s | 5.5 s | **×2.66** |
+| | a = 1000 | 11.1 s | | ×2.03 |
+| | a = 5000 | 6.7 s | | ×1.23 |
+| 20 mm cube, 100 layers, 2 perimeters | printer, a = 500 | 9:40 | 8:46 | +10 % |
+| | a = 3000 | 8:56 | | +2 % |
+| 160 × 90 mm plate, 3 passes, 4 holes, pocket | router, a = 100 | 2:23 | 2:14 | +7 % |
+| | a = 500 | 2:16 | | +1 % |
+
+**Long straight cuts barely notice acceleration; short segments and corners are where the time goes.** The same gear exported as G2/G3 arcs would be planned through tangent junctions, which is one reason a good post-processor matters.
+
+## What it checks
+
+| Issue | When |
+|---|---|
+| `no-feed` | a cutting move before any F word |
+| `arc-radius` | an I/J arc whose end is not on its circle, or an R too small for its chord |
+| `rapid-in-material` | a sideways G0 below the stock top (Z = 0 by default) |
+| `out-of-bounds` | any point of a move (arc extremes included) outside the machine's travel |
+| `feed-limit` | F above the machine's maximum |
+| `plane` | a G18/G19 arc (only XY arcs are interpreted) |
+| `mixed-units` | a file that switches between G20 and G21 |
+| `no-motion-mode`, `unsupported` | coordinates with no motion mode; G/M codes it does not interpret |
+
+It reads G0–G3 (I/J and R arcs, helices), G4, G17–G19, G20/G21, G90/G91, G92, G28 (with or without axis values), M82/M83, F and E, comments in `;` and `( )`, N line numbers and `*` checksums. It reports the cut and rapid lengths, the extent of the cutting moves, arcs, dwells, filament used and the number of printed layers.
+
+## How the time is estimated
+
+The planner follows Grbl's: arcs become chords with at most 0.002 mm sagitta; the speed through each junction comes from the junction-deviation model, v² = a·δ·sin(θ/2)/(1 − sin(θ/2)); a backward and a forward pass make every speed reachable with acceleration a; each segment is then a trapezoid or a triangle. The machine stops at the ends, at dwells and around extrusion-only moves (retracts).
+
+## Verification (tests)
+
+- A long line takes exactly L/v + v/a, a short one 2√(L/a); a dwell adds its time and stops the machine.
+- A line cut into ten collinear pieces takes the same time as one line; a reversal costs a full stop.
+- On 25 random paths with dwells, the planner agrees within 0.2 % with an **independent brute-force profile** that samples the speed limits on a fine grid and sweeps the acceleration limit forwards and backwards.
+- Junction speed grows monotonically as the corner opens and matches the formula at 90°.
+- A full G2 circle has length 2πr, R-form arcs equal their I/J twins (both directions, both signs of R), helices have the right length.
+- Inch + relative mode gives the same path as millimetres + absolute; G92 and G28 move the origin correctly; absolute and relative extrusion with resets give the right amounts.
+- Each issue is triggered by a minimal program, and the three example programs come out clean.
+
+## Usage
+
+```bash
+pip install -r requirements.txt
+python example.py
+python -m gcodecheck examples/bracket.nc --x 0 300 --y 0 200 --z -20 50
+python -m gcodecheck examples/cube.gcode --printer --accel 1000 --rapid 9000 --max-feed 12000
+pytest                         # 23 tests, < 1 s
+python docs/make_figures.py    # regenerate the figure
+python examples/make_examples.py
+```
+
+The exit code is 0 when nothing was found, 1 when there are issues and 2 when the file cannot be read, so the check can run in a script before a job is sent.
+
+## Limits
+
+- One acceleration for all axes; real machines have one per axis (a slow Z, for example) and printers add jerk or input shaping. The estimate has not yet been compared with a real machine's clock.
+- Only XY arcs are interpreted. Canned cycles (G81–G89), tool radius compensation (G41/G42) and macros are reported as unsupported, not simulated; work offsets (G54–G59) and the cancel codes G40/G49/G80 are accepted but not applied.
+- It checks the program, not the cut: no collision model of the tool holder, clamps or stock.
+
+MIT licence.
