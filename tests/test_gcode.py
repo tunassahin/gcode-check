@@ -214,3 +214,57 @@ def test_examples_run_clean():
     assert r.layers == 100 and r.extrusion > 0
     r = check((ex / "gear.nc").read_text(), Machine(accel=500, rapid=6000, max_feed=6000))
     assert r.ok and r.plan.time > 2 * r.plan.naive      # the tooth corners dominate
+
+
+# --- what real files contain besides plain moves ---------------------------------------
+
+def kinds(text, **kw):
+    return [i.kind for i in check(text, M, **kw).issues]
+
+
+def test_a_semicolon_inside_parentheses_does_not_end_the_line():
+    assert [m.end[0] for m in parse("(a; b) G1 X10 F100\n").moves] == [10.0]
+    assert parse("G1 F100 (never closed X10\n").moves == []
+
+
+def test_printer_settings_with_axis_letters_are_not_moves():
+    r = check("M201 X500 Y500 Z100 E5000\nM203 X200 Y200\nG28\nG1 X10 F600\nM205 X8 Y8\nM117 Layer X40\n", M)
+    assert r.issues == []
+    assert r.program.moves[-1].end == (10.0, 0.0, 0.0)
+    assert parse("G1 F100\nM8 X3\n").moves[-1].end[0] == 3.0          # a mill's M8 may share the line
+
+
+def test_macros_and_expressions_are_reported_and_skipped():
+    r = check("G0 Z5\n#1=5\nG1 X[#1+2] Y5 F100\n", M)
+    assert [(i.kind, i.line) for i in r.issues] == [("unsupported", 2)]
+    assert r.program.moves[-1].end == (0.0, 0.0, 5.0)
+    r = check("START_PRINT BED_TEMP=60\nEXCLUDE_OBJECT_START NAME=a1\nG1 X1 F100\n", M)
+    assert [i.message.split()[0] for i in r.issues] == ["START_PRINT"]
+
+
+def test_canned_cycle_visits_the_holes_above_the_stock():
+    r = check("G0 Z5\nG0 X0 Y0\nG98 G81 X10 Y10 Z-5 R2 F100\nX20\nG80\nG0 X0\n", M)
+    assert [i.kind for i in r.issues] == ["unsupported"]              # not "rapid-in-material"
+    assert [m.end for m in r.program.moves[1:]] == [(10.0, 10.0, 5.0), (20.0, 10.0, 5.0), (0.0, 10.0, 5.0)]
+    low = parse("G1 Z-1 F100\nG81 X10 Z-5 R2\n")                      # below R: up to R first
+    assert [m.end for m in low.moves[1:]] == [(0.0, 0.0, 2.0), (10.0, 0.0, 2.0)]
+
+
+def test_g80_cancels_the_motion_mode():
+    assert kinds("G0 X1 Z5\nG80\nX5\n") == ["no-motion-mode"]
+
+
+def test_probing_and_offset_lines_do_not_move_the_tool():
+    r = check("G0 X50 Y50 Z5\nG38.2 Z-20 F50\nG10 L20 P1 X0 Y0 Z0\nG0 X40\n", M)
+    assert [i.kind for i in r.issues] == ["unsupported", "unsupported"]
+    assert r.program.moves[-1].start == (50.0, 50.0, 5.0)
+
+
+def test_dwell_with_a_decimal_point_is_in_seconds():
+    assert [m.dwell for m in parse("G4 P500\nG4 P0.5\nG4 S2\n").moves] == [0.5, 0.5, 2.0]
+
+
+def test_absolute_arc_centres():
+    a = parse("G0 X10\nG90.1\nG3 X-10 Y0 I0 J0 F100\n")
+    b = parse("G0 X10\nG3 X-10 Y0 I-10 J0 F100\n")
+    assert a.issues == [] and a.moves[-1].center == b.moves[-1].center == (0.0, 0.0)

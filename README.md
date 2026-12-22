@@ -39,7 +39,7 @@ Try it in the browser at [tunasahin.com/projects/gcode-check](https://tunasahin.
 | `mixed-units` | a file that switches between G20 and G21 |
 | `no-motion-mode`, `unsupported` | coordinates with no motion mode; G/M codes it does not interpret |
 
-It reads G0–G3 (I/J and R arcs, helices), G4, G17–G19, G20/G21, G90/G91, G92, G28 (with or without axis values), M82/M83, F and E, comments in `;` and `( )`, N line numbers and `*` checksums. It reports the cut and rapid lengths, the extent of the cutting moves, arcs, dwells, filament used and the number of printed layers.
+It reads G0–G3 (I/J and R arcs, helices), G4 (`P500` is ms, `P0.5` and `S` are seconds), G17–G19, G20/G21, G90/G91, G90.1/G91.1, G92, G28 (with or without axis values), M82/M83, F and E, comments in `;` and `( )`, N line numbers and `*` checksums. It reports the cut and rapid lengths, the extent of the cutting moves, arcs, dwells, filament used and the number of printed layers.
 
 ## How the time is estimated
 
@@ -53,6 +53,7 @@ The planner follows Grbl's: arcs become chords with at most 0.002 mm sagitta; th
 - Junction speed grows monotonically as the corner opens and matches the formula at 90°.
 - A full G2 circle has length 2πr, R-form arcs equal their I/J twins (both directions, both signs of R), helices have the right length.
 - Inch + relative mode gives the same path as millimetres + absolute; G92 and G28 move the origin correctly; absolute and relative extrusion with resets give the right amounts.
+- Printer settings with axis letters (`M201 X500`), display messages (`M117 …`), a `;` inside `( )`, probing and offset lines are not mistaken for moves.
 - Each issue is triggered by a minimal program, and the three example programs come out clean.
 
 ## Usage
@@ -62,7 +63,7 @@ pip install -r requirements.txt
 python example.py
 python -m gcodecheck examples/bracket.nc --x 0 300 --y 0 200 --z -20 50
 python -m gcodecheck examples/cube.gcode --printer --accel 1000 --rapid 9000 --max-feed 12000
-pytest                         # 23 tests, < 1 s
+pytest                         # 31 tests, < 1 s
 python docs/make_figures.py    # regenerate the figure
 python examples/make_examples.py
 ```
@@ -72,7 +73,8 @@ The exit code is 0 when nothing was found, 1 when there are issues and 2 when th
 ## Limits
 
 - One acceleration for all axes; real machines have one per axis (a slow Z, for example) and printers add jerk or input shaping. The estimate has not yet been compared with a real machine's clock.
-- Only XY arcs are interpreted. Canned cycles (G81–G89), tool radius compensation (G41/G42) and macros are reported as unsupported, not simulated; work offsets (G54–G59) and the cancel codes G40/G49/G80 are accepted but not applied.
+- Only XY arcs are interpreted. Canned cycles (G73, G76, G81–G89) are reported and their hole positions visited, without the drilling strokes. Tool radius compensation (G41/G42) is reported, not applied; lines with macro variables, `[ ]` expressions, probing (G38) or offset setting (G10) are reported and skipped; work offsets (G54–G59) and the cancel codes G40/G49/G80 are accepted but not applied.
+- `G4 P2` is read as 2 ms, as most printer firmware does; Grbl and LinuxCNC read it as 2 s. Write `P2.0` or `S2` to be clear.
 - It checks the program, not the cut: no collision model of the tool holder, clamps or stock.
 
 MIT licence.

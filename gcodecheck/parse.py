@@ -1,11 +1,14 @@
 """Read G-code into a list of moves, the way a controller's interpreter would.
 
 Supported: G0/G1 lines, G2/G3 arcs in the XY plane (I/J centre or R radius),
-G4 dwell (P ms or S s), G17-G19 plane selection, G20/G21 inch/mm, G90/G91 absolute
-and relative, G92 set position, G28 home, M82/M83 absolute/relative extrusion, F
-feed (mm/min or in/min, modal), E extrusion, comments in ; and ( ) and N line
-numbers with *checksums. Anything else is kept as an "unsupported" note, not an
-error: a check should read a file the controller can run.
+G4 dwell (P ms, P with a decimal point s, S s), G17-G19 plane selection, G20/G21
+inch/mm, G90/G91 absolute and relative, G90.1/G91.1 arc centres, G92 set position,
+G28 home, M82/M83 absolute/relative extrusion, F feed (mm/min or in/min, modal), E
+extrusion, comments in ; and ( ) and N line numbers with *checksums. Anything else is
+kept as an "unsupported" note, not an error: a check should read a file the
+controller can run. The hole positions of canned cycles are visited without the
+drilling strokes; lines with macro variables, expressions, probing or offset setting
+are skipped.
 
 Positions are always stored in millimetres in machine (absolute) coordinates.
 """
@@ -17,7 +20,14 @@ import re
 from dataclasses import dataclass, field
 
 WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
-IGNORED_G = {17, 21, 20, 90, 91, 92, 28, 0, 1, 2, 3, 4, 18, 19, 94, 40, 49, 80, 54, 55, 56, 57, 58, 59, 64, 61}
+COMMENT = re.compile(r"\([^)]*(?:\)|$)|;.*")          # whichever starts first; a ( ) may contain a ;
+MESSAGE = re.compile(r"(^|[^A-Za-z])M11[78](?!\d).*", re.I)         # M117/M118: the rest is text for the display
+NAMED = re.compile(r"\s*([A-Za-z_]{3,}[A-Za-z_0-9]*)")              # START_PRINT BED=60: a firmware macro, not words
+IGNORED_G = {17, 21, 20, 90, 91, 92, 28, 0, 1, 2, 3, 4, 18, 19, 94, 40, 49, 80, 54, 55, 56, 57, 58, 59, 64, 61, 98, 99, 90.1, 91.1}
+CYCLES = {73, 76, 81, 82, 83, 84, 85, 86, 87, 88, 89}
+FEED_LIKE = {5, 5.1, 33, 34}                 # curves and spindle-synchronised cuts: taken as a straight cut
+SKIPPED = {5.2, 5.3, 10, 12, 13, 29, 30, 31, 33.1, 38.2, 38.3, 38.4, 38.5, 52}      # their X/Y/Z are not a move
+MILL_M = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 48, 49, 60, 98, 99}       # may share a line with a move; other M codes own their words
 KNOWN_M = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 82, 83, 84, 104, 105, 106, 107, 109, 140, 190, 117, 220, 221, 201, 203, 204, 205, 400, 18, 17}
 
 
@@ -95,7 +105,9 @@ def parse(text: str) -> Program:
     scale = 1.0                        # 25.4 after G20
     absolute = True
     e_absolute = True
-    motion = None                      # modal G0/G1/G2/G3
+    centers_absolute = False           # G90.1: I and J are positions, not offsets from the start
+    motion = None                      # modal G0/G1/G2/G3, or a canned cycle's number
+    cycle_r = None                     # retract plane of the canned cycle, machine Z
     feed = 0.0
     plane = 17
     warned_feed = False
@@ -103,7 +115,17 @@ def parse(text: str) -> Program:
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         prog.lines = lineno
-        s = re.sub(r"\(.*?\)", " ", raw.split(";", 1)[0])
+        s = MESSAGE.sub(r"\1", COMMENT.sub(" ", raw))
+        if s.lstrip().startswith("$"):             # a Grbl setting or command, not G-code
+            continue
+        name = NAMED.match(s)
+        if name:
+            if not name.group(1).upper().startswith("EXCLUDE_OBJECT"):       # labels only, nothing moves
+                unsupported.setdefault(name.group(1).upper(), lineno)
+            continue
+        if "#" in s or "[" in s:
+            unsupported.setdefault("macro", lineno)
+            continue
         s = s.split("*", 1)[0]                     # RepRap checksum
         words = [(L.upper(), float(v)) for L, v in WORD.findall(s)]
         if not words:
@@ -119,6 +141,9 @@ def parse(text: str) -> Program:
                 continue
             else:
                 w[L] = v
+        g_words = {round(g, 3) for g in gs}
+        if ms and not gs and not set(ms) <= MILL_M:       # M201 X500 Y500: settings, not coordinates
+            w = {}
         if "T" in w:
             prog.tools.add(int(w["T"]))
 
@@ -133,7 +158,11 @@ def parse(text: str) -> Program:
                 absolute = False
             elif gi in (17, 18, 19):
                 plane = gi
-            elif gi is None or gi not in IGNORED_G:
+            elif gi == 80:
+                motion = None
+            elif round(g, 3) in (90.1, 91.1):
+                centers_absolute = round(g, 3) == 90.1
+            elif round(g, 3) not in IGNORED_G:
                 unsupported[f"G{g:g}"] = unsupported.get(f"G{g:g}", lineno)
         for m in ms:
             if m == 82:
@@ -158,7 +187,10 @@ def parse(text: str) -> Program:
                 e_off = e_pos
             continue
         if 4 in gis:
-            t = w.get("P", 0.0) / 1000 if "P" in w else w.get("S", 0.0)
+            if "P" in w:                            # P500 is ms; "P0.5" can only be seconds
+                t = w["P"] if re.search(r"P\s*[-+]?\d*\.", s, re.I) else w["P"] / 1000
+            else:
+                t = w.get("S", 0.0)
             prog.moves.append(Move("dwell", lineno, tuple(pos), tuple(pos), dwell=max(t, 0.0)))
             continue
         if 28 in gis:                               # home: go to machine zero on the named axes
@@ -173,15 +205,32 @@ def parse(text: str) -> Program:
                 offset[i] = 0.0
             continue
 
-        for g in (0, 1, 2, 3):
-            if g in gis:
-                motion = g
+        moves_named = [g for g in (0, 1, 2, 3) if g in gis]
+        for g in moves_named:
+            motion = g
+        for g in sorted(gis & CYCLES):
+            motion = g
+            cycle_r = None
+        if not moves_named and g_words & SKIPPED:
+            continue
         if not any(a in w for a in "XYZEIJR"):
             continue
-        if motion is None:
+        if motion is None and not g_words & FEED_LIKE:
             if any(a in w for a in "XYZ"):
                 prog.issues.append(Issue("no-motion-mode", lineno, "Coordinates without G0/G1/G2/G3 before them; ignored."))
             continue
+
+        if motion in CYCLES:                       # over the holes at the current height (or R if that is higher)
+            if "R" in w:
+                cycle_r = w["R"] * scale + (offset[2] if absolute else pos[2])
+            if not ("X" in w or "Y" in w):
+                continue
+            w.pop("Z", None)
+            w.pop("E", None)
+            if cycle_r is not None and pos[2] < cycle_r:
+                up = [pos[0], pos[1], cycle_r]
+                prog.moves.append(Move("rapid", lineno, tuple(pos), tuple(up)))
+                pos = up
 
         end = list(pos)
         for i, ax in enumerate("XYZ"):
@@ -197,7 +246,9 @@ def parse(text: str) -> Program:
                 de = w["E"]
                 e_pos += de
 
-        if motion == 0:
+        if not moves_named and g_words & FEED_LIKE:
+            mv = Move("feed", lineno, tuple(pos), tuple(end), feed, e=de)
+        elif motion == 0 or motion in CYCLES:
             mv = Move("rapid", lineno, tuple(pos), tuple(end), e=de)
         elif motion == 1:
             mv = Move("feed", lineno, tuple(pos), tuple(end), feed, e=de)
@@ -206,6 +257,10 @@ def parse(text: str) -> Program:
                 prog.issues.append(Issue("plane", lineno, f"Arc in the G{plane} plane: only XY (G17) arcs are checked; treated as a straight line."))
                 mv = Move("feed", lineno, tuple(pos), tuple(end), feed, e=de)
             else:
+                if centers_absolute:
+                    for i, c in enumerate("IJ"):
+                        if c in w:
+                            w[c] = (w[c] * scale + offset[i] - pos[i]) / scale
                 mv = _arc(prog, lineno, pos, end, w, scale, motion == 2, feed, de)
         if mv.kind != "rapid" and feed <= 0 and not warned_feed:
             prog.issues.append(Issue("no-feed", lineno, "Cutting move before any F word: the controller will stop or use its default."))
@@ -215,11 +270,24 @@ def parse(text: str) -> Program:
         pos = end
 
     for code, line in unsupported.items():
-        prog.issues.append(Issue("unsupported", line, f"{code} is not interpreted (first on this line)."))
+        prog.issues.append(Issue("unsupported", line, _why(code)))
     if len(prog.units) > 1:
         prog.issues.append(Issue("mixed-units", 0, "The file switches between inches and millimetres."))
     prog.issues.sort(key=lambda i: i.line)
     return prog
+
+
+def _why(code: str) -> str:
+    if code == "macro":
+        return "Macro variables and [ ] expressions are not evaluated; lines with them are skipped (first on this line)."
+    if NAMED.match(code):
+        return f"{code} is a firmware macro: whatever it does is not in the file (first on this line)."
+    g = float(code[1:]) if code[0] == "G" else -1
+    if g in CYCLES:
+        return f"{code} is a canned cycle: the hole positions are visited, the drilling strokes are not simulated (first on this line)."
+    if g in SKIPPED:
+        return f"{code} is not interpreted; lines with it are skipped (first on this line)."
+    return f"{code} is not interpreted (first on this line)."
 
 
 def _arc(prog, lineno, pos, end, w, scale, cw, feed, de) -> Move:
