@@ -1,8 +1,8 @@
-# gcode-check — read a G-code program before the machine does
+# gcode-check
 
 ![tests](https://github.com/tunassahin/gcode-check/actions/workflows/tests.yml/badge.svg)
 
-A small, tested Python library and command-line tool that **reads G-code the way a controller does**, flags the mistakes that waste stock or crash a tool, and **estimates the run time with acceleration and cornering**, not just length ÷ feed. It works for CNC mills and routers, lasers and 3D printers. No dependencies.
+Reads a G-code program before the machine does. It finds mistakes that waste stock or crash a tool, and it estimates the run time with acceleration and corners included, because length ÷ feed can be far off. It works for CNC mills and routers, lasers and 3D printers, and has no dependencies.
 
 Try it in the browser at [tunasahin.com/projects/gcode-check](https://tunasahin.com/projects/gcode-check/): drop a file and the page reads, checks and times it locally (nothing is uploaded), with the toolpath drawn and the issues marked.
 
@@ -24,7 +24,7 @@ Try it in the browser at [tunasahin.com/projects/gcode-check](https://tunasahin.
 | 160 × 90 mm plate, 3 passes, 4 holes, pocket | router, a = 100 | 2:23 | 2:14 | +7 % |
 | | a = 500 | 2:16 | | +1 % |
 
-**Long straight cuts barely notice acceleration; short segments and corners are where the time goes.** The same gear exported as G2/G3 arcs would be planned through tangent junctions, which is one reason a good post-processor matters.
+Acceleration hardly matters for long straight cuts. The time goes into short segments and corners. If the same gear were exported as G2/G3 arcs, the machine would run through tangent junctions and wouldn't have to slow down at every one.
 
 ## What it checks
 
@@ -49,7 +49,7 @@ The planner follows Grbl's: arcs become chords with at most 0.002 mm sagitta; th
 
 - A long line takes exactly L/v + v/a, a short one 2√(L/a); a dwell adds its time and stops the machine.
 - A line cut into ten collinear pieces takes the same time as one line; a reversal costs a full stop.
-- On 25 random paths with dwells, the planner agrees within 0.2 % with an **independent brute-force profile** that samples the speed limits on a fine grid and sweeps the acceleration limit forwards and backwards.
+- On 25 random paths with dwells, the planner agrees within 0.2 % with an independent brute-force profile that samples the speed limits on a fine grid and sweeps the acceleration limit forwards and backwards.
 - Junction speed grows monotonically as the corner opens and matches the formula at 90°.
 - A full G2 circle has length 2πr, R-form arcs equal their I/J twins (both directions, both signs of R), helices have the right length.
 - Inch + relative mode gives the same path as millimetres + absolute; G92 and G28 move the origin correctly; absolute and relative extrusion with resets give the right amounts.
@@ -75,6 +75,6 @@ The exit code is 0 when nothing was found, 1 when there are issues and 2 when th
 - One acceleration for all axes; real machines have one per axis (a slow Z, for example) and printers add jerk or input shaping. The estimate has not yet been compared with a real machine's clock.
 - Only XY arcs are interpreted. Canned cycles (G73, G76, G81–G89) are reported and their hole positions visited, without the drilling strokes. Tool radius compensation (G41/G42) is reported, not applied; lines with macro variables, `[ ]` expressions, probing (G38) or offset setting (G10) are reported and skipped; work offsets (G54–G59) and the cancel codes G40/G49/G80 are accepted but not applied.
 - `G4 P2` is read as 2 ms, as most printer firmware does; Grbl and LinuxCNC read it as 2 s. Write `P2.0` or `S2` to be clear.
-- It checks the program, not the cut: no collision model of the tool holder, clamps or stock.
+- There is no collision model of the tool holder, clamps or stock.
 
 MIT licence.
