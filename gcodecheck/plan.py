@@ -66,6 +66,9 @@ class Plan:
         return out
 
 
+MAX_CHORDS = 3000         # per arc; at the default 0.002 mm a full circle reaches this at a radius of 3.6 m
+
+
 def chords(m: Move, tol: float) -> list[tuple[float, float, float]]:
     """End points of the chords approximating an arc (helix), excluding the start."""
     cx, cy = m.center
@@ -75,7 +78,7 @@ def chords(m: Move, tol: float) -> list[tuple[float, float, float]]:
         n = max(1, math.ceil(abs(th) / (math.pi / 2)))
     else:
         step = 2 * math.acos(1 - tol / r)
-        n = max(1, math.ceil(abs(th) / step))
+        n = min(MAX_CHORDS, max(1, math.ceil(abs(th) / step)))
     a0 = math.atan2(m.start[1] - cy, m.start[0] - cx)
     z0, z1 = m.start[2], m.end[2]
     pts = []

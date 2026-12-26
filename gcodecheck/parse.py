@@ -31,6 +31,9 @@ MILL_M = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 48, 49, 60, 98, 99}       # may shar
 KNOWN_M = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 82, 83, 84, 104, 105, 106, 107, 109, 140, 190, 117, 220, 221, 201, 203, 204, 205, 400, 18, 17}
 
 
+MAX_NUMBER = 1e7          # 10 km in mm: no machine, feed or dwell needs more, so a larger number is damage
+
+
 @dataclass
 class Move:
     kind: str                     # "rapid", "feed", "arc", "dwell"
@@ -129,6 +132,10 @@ def parse(text: str) -> Program:
         s = s.split("*", 1)[0]                     # RepRap checksum
         words = [(L.upper(), float(v)) for L, v in WORD.findall(s)]
         if not words:
+            continue
+        broken = next((L for L, v in words if L != "N" and not abs(v) <= MAX_NUMBER), None)
+        if broken:
+            prog.issues.append(Issue("number", lineno, f"The number after {broken} is too large to be real; line skipped."))
             continue
         w: dict[str, float] = {}
         gs, ms = [], []

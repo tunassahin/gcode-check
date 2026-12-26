@@ -54,6 +54,7 @@ The planner follows Grbl's: arcs become chords with at most 0.002 mm sagitta; th
 - A full G2 circle has length 2πr, R-form arcs equal their I/J twins (both directions, both signs of R), helices have the right length.
 - Inch + relative mode gives the same path as millimetres + absolute; G92 and G28 move the origin correctly; absolute and relative extrusion with resets give the right amounts.
 - Printer settings with axis letters (`M201 X500`), display messages (`M117 …`), a `;` inside `( )`, probing and offset lines are not mistaken for moves.
+- A number too large to be real is reported and its line skipped, so a damaged file can't crash or freeze the check.
 - Each issue is triggered by a minimal program, and the three example programs come out clean.
 
 ## Usage
@@ -63,7 +64,7 @@ pip install -r requirements.txt
 python example.py
 python -m gcodecheck examples/bracket.nc --x 0 300 --y 0 200 --z -20 50
 python -m gcodecheck examples/cube.gcode --printer --accel 1000 --rapid 9000 --max-feed 12000
-pytest                         # 31 tests, < 1 s
+pytest                         # 33 tests, < 1 s
 python docs/make_figures.py    # regenerate the figure
 python examples/make_examples.py
 ```

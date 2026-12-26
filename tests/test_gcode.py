@@ -268,3 +268,15 @@ def test_absolute_arc_centres():
     a = parse("G0 X10\nG90.1\nG3 X-10 Y0 I0 J0 F100\n")
     b = parse("G0 X10\nG3 X-10 Y0 I-10 J0 F100\n")
     assert a.issues == [] and a.moves[-1].center == b.moves[-1].center == (0.0, 0.0)
+
+
+def test_a_number_that_cannot_be_real_is_reported_and_skipped():
+    for bad in ("9" * 400, "99999999999999", "-20000000"):
+        r = check(f"G21 G90\nG1 X10 F600\nG1 X{bad}\nG2 X20 Y0 I{bad} J0\nM{bad}\nG1 X20")
+        assert [(i.kind, i.line) for i in r.issues] == [("number", 3), ("number", 4), ("number", 5)]
+        assert r.plan.feed_length == pytest.approx(20)
+
+
+def test_a_huge_arc_does_not_make_millions_of_chords():
+    r = check("G21 G90\nG2 X10 Y0 I9999999 J0 F600\n")
+    assert len(r.plan.segments) <= 3000
