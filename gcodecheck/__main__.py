@@ -1,7 +1,8 @@
 """Command line:  python -m gcodecheck part.nc [--accel 500] [--jd 0.01] [--rapid 3000] [--max-feed 6000]
                                     [--x 0 300 --y 0 200 --z -50 0] [--printer] [--json]
 
-Exit code 0 when nothing was found, 1 when there are issues, 2 when the file cannot be read.
+Exit code 0 when nothing was found, 1 when there are issues, 2 when the file
+cannot be read or an option makes no sense.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-feed", type=float, default=6000.0, help="mm/min")
     for ax in "xyz":
         p.add_argument(f"--{ax}", type=float, nargs=2, metavar=("MIN", "MAX"))
-    p.add_argument("--printer", action="store_true", help="3D printer: no stock-top check")
+    p.add_argument("--printer", action="store_true", help="3D printer: no stock-top check; G28, M30 and spaces as printers read them")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     try:
@@ -36,7 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as e:
         print(e, file=sys.stderr)
         return 2
-    mc = Machine(a.accel, a.jd, a.rapid, a.max_feed)
+    try:
+        mc = Machine(a.accel, a.jd, a.rapid, a.max_feed)
+    except ValueError as e:
+        p.error(str(e))
+    for ax in "xyz":
+        lim = getattr(a, ax)
+        if lim and not lim[0] <= lim[1]:
+            p.error(f"--{ax}: MIN is above MAX")
     r = check(text, mc, Envelope(*(tuple(v) if v else None for v in (a.x, a.y, a.z))),
               None if a.printer else 0.0)
     pl = r.plan
@@ -46,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
                           "extrusion_mm": r.extrusion, "layers": r.layers,
                           "issues": [i.__dict__ for i in r.issues]}, indent=2))
     else:
-        print(f"{r.program.lines} lines, {sum(r.counts.values())} moves ({r.arcs} arcs)")
+        print(f"{r.program.lines} lines, {sum(n for k, n in r.counts.items() if k != "stop")} moves ({r.arcs} arcs)")
         print(f"time     {hms(pl.time)}  (length/feed alone: {hms(pl.naive)}, +{100 * (pl.time / pl.naive - 1):.0f} %)"
               if pl.naive else f"time     {hms(pl.time)}")
         print(f"cutting  {pl.feed_length:.1f} mm, rapids {pl.rapid_length:.1f} mm, dwell {pl.dwell:.1f} s")

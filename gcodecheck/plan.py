@@ -14,7 +14,7 @@ reverses. This module follows Grbl's planner:
   * a backward and a forward pass make every segment reachable with acceleration a;
   * each segment is a trapezoid (or a triangle when it is too short to reach speed).
 
-The machine stops at the start, at the end, at every dwell and around extrusion-
+The machine stops at the start, at the end, at every dwell, M0 and tool change and around extrusion-
 only moves (retracts), which are timed at their feed without acceleration.
 """
 
@@ -34,6 +34,14 @@ class Machine:
     max_feed: float = 6000.0         # mm/min
     arc_tolerance: float = 0.002     # mm
     default_feed: float = 0.0        # mm/min used when a program forgets F (0 = skip the move)
+
+    def __post_init__(self):
+        for name in ("accel", "rapid", "max_feed", "arc_tolerance"):
+            if not 0 < getattr(self, name) < math.inf:
+                raise ValueError(f"{name} must be a positive number")
+        for name in ("junction_deviation", "default_feed"):
+            if not 0 <= getattr(self, name) < math.inf:
+                raise ValueError(f"{name} can't be negative")
 
 
 @dataclass
@@ -66,7 +74,8 @@ class Plan:
         return out
 
 
-MAX_CHORDS = 3000         # per arc; at the default 0.002 mm a full circle reaches this at a radius of 3.6 m
+MAX_CHORDS = 3000         # per turn; at the default 0.002 mm a full circle reaches this at a radius of 3.6 m
+MAX_ARC_CHORDS = 100000   # per arc, however many turns
 
 
 def chords(m: Move, tol: float) -> list[tuple[float, float, float]]:
@@ -78,7 +87,7 @@ def chords(m: Move, tol: float) -> list[tuple[float, float, float]]:
         n = max(1, math.ceil(abs(th) / (math.pi / 2)))
     else:
         step = 2 * math.acos(1 - tol / r)
-        n = min(MAX_CHORDS, max(1, math.ceil(abs(th) / step)))
+        n = min(MAX_CHORDS * m.turns, MAX_ARC_CHORDS, max(1, math.ceil(abs(th) / step)))
     a0 = math.atan2(m.start[1] - cy, m.start[0] - cx)
     z0, z1 = m.start[2], m.end[2]
     pts = []
@@ -122,14 +131,14 @@ def plan(prog: Program, machine: Machine = Machine()) -> Plan:
     out = Plan()
     segs = out.segments
     for idx, m in enumerate(prog.moves):
-        if m.kind == "dwell":
+        if m.kind in ("dwell", "stop"):
             out.dwell += m.dwell
             out.naive += m.dwell
             if segs:
                 segs[-1].stop_after = True
             continue
         if m.kind == "rapid":
-            v = min(mc.rapid, mc.max_feed if mc.max_feed > 0 else mc.rapid) / 60
+            v = min(mc.rapid, mc.max_feed) / 60
             out.rapid_length += m.length
         else:
             f = m.feed if m.feed > 0 else mc.default_feed

@@ -280,3 +280,126 @@ def test_a_number_that_cannot_be_real_is_reported_and_skipped():
 def test_a_huge_arc_does_not_make_millions_of_chords():
     r = check("G21 G90\nG2 X10 Y0 I9999999 J0 F600\n")
     assert len(r.plan.segments) <= 3000
+
+
+# --- a second look, 28 December 2026: each of these used to pass without a word ------------
+
+ENV = Envelope(x=(-5, 100))
+
+
+def test_an_arc_that_almost_closes_is_a_full_circle():
+    for g in ("G2", "G3"):
+        m = parse(f"{g} X0.001 I10 F600\n").moves[-1]
+        assert m.length == pytest.approx(2 * math.pi * 10, rel=1e-6)
+        assert parse(f"{g} X0.001 I10 Z-1 F600\n").moves[-1].length == pytest.approx(math.hypot(2 * math.pi * 10, 1), rel=1e-6)
+    # a real sliver stays a sliver: the end is 0.001 mm further along the circle
+    assert parse("G2 X0 Y0.001 I10 F600\n").moves[-1].length == pytest.approx(0.001, rel=1e-3)
+    assert parse("G3 X0 Y0.001 I10 F600\n").moves[-1].length == pytest.approx(2 * math.pi * 10 - 0.001)
+
+
+def test_g28_goes_through_the_point_on_the_line_on_a_mill_only():
+    assert set(kinds("G28 X150\n", envelope=ENV)) == {"out-of-bounds"}
+    assert [m.end[0] for m in parse("G0 X10\nG91 G28 X20\n").moves] == [10, 30, 0]
+    assert [m.end[0] for m in parse("G0 X10\nG28 X20\n", printer=True).moves] == [10, 0]
+    assert parse("G92 X5\nG28 X5\nG0 X5\n").moves[-1].end[0] == 0          # G92 outlives G28 on a mill
+
+
+def test_a_dwell_does_not_swallow_the_move_on_its_line():
+    r = check("G1 X150 F600 G4 P0.5\n", M, ENV)
+    assert [m.kind for m in r.program.moves] == ["dwell", "feed"] and [i.kind for i in r.issues] == ["out-of-bounds"]
+    fanuc = parse("G1 X10 F600\nG4 X2\nG4 P0.5\n")
+    assert [(m.kind, m.dwell) for m in fanuc.moves[1:]] == [("dwell", 2), ("dwell", 0.5)]
+
+
+def test_a_space_inside_a_number():
+    assert parse("G1 X1 50 F600\n").moves[-1].end[0] == 150
+    assert [i.kind for i in parse("G1 X1 50 F600\n", printer=True).issues] == ["unreadable"]
+
+
+def test_p_adds_whole_turns_to_an_arc():
+    r = check("G3 X10 Y10 I0 J10 P2 F600\n", M, ENV)
+    assert r.plan.feed_length == pytest.approx(25 * math.pi)
+    assert r.bbox_all == pytest.approx((-10, 0, 0, 10, 20, 0), abs=1e-9)
+    assert sum(s.length for s in r.plan.segments) == pytest.approx(25 * math.pi, rel=1e-4)
+    assert parse("G3 I0 J10 P2 F600\n").moves[-1].length == pytest.approx(40 * math.pi)
+    assert kinds("G3 I0 J10 P1.5 F600\n") == kinds("G3 I0 J10 P9000000 F600\n") == ["arc-turns"]
+    assert len(plan(parse("G3 I900000 P1000 F600\n"), M).segments) <= 100000
+
+
+def test_lines_that_a_switch_can_skip_are_reported_once():
+    assert kinds("G0 X90\n/G0 X0\n/2 G0 X5\nG91 X20\n") == ["block-delete"]
+
+
+def test_damaged_lines_are_reported_and_skipped():
+    for line in ("X-", "G1 X1,50", "G1 X150 X10", "G1 X20 (oops", "G1 X2..5", "G1 X20 oops", "G1 X\u221220", "G1 X1e-05"):
+        p = parse(f"G1 X10 F600\n{line}\n")
+        assert [(i.kind, i.line) for i in p.issues] == [("unreadable", 2)], line
+        assert len(p.moves) == 1
+    assert [i.kind for i in parse("").issues] == [i.kind for i in parse("; nothing\n%\n").issues] == ["empty"]
+
+
+def test_sound_lines_are_not_called_damaged():
+    text = ("\ufeff%\nO1000 (part)\nN10 G21G90G17\nT1 M6\nM3S12000\nG28 X Y\nG1X10Y5F600\nM98 P\"x90.g\"\n"
+            "G1 X11 E0.5\nG1X12E-5\nM30\n%\n\x1a")
+    p = parse(text)
+    assert [i.kind for i in p.issues] == ["unsupported"] and p.moves[-1].end[0] == 12          # M98 calls another file
+    p = parse("G28 X Y\nM0 Insert the X10 nut\nM104 S{temp}\nM23 part.gco\nG1 X5 F600\n", printer=True)
+    assert {i.kind for i in p.issues} == {"unsupported"} and p.moves[-1].end[0] == 5
+
+
+def test_nothing_runs_after_the_end():
+    for end in ("M2", "M30"):
+        r = check(f"G1 X10 F600\n{end}\nG1 X50\n", M)
+        assert r.plan.feed_length == 10 and [(i.kind, i.line) for i in r.issues] == [("after-end", 3)]
+    assert kinds("G1 X10 F600\nG1 X20 M30\n%\n") == []
+    assert parse("G1 X10 F600\nM30\nG1 X50\n", printer=True).moves[-1].end[0] == 50
+    branch = parse("o1 if [1 GT 0]\nM2\no1 endif\nG1 X5 F600\n")               # the end may sit in a branch
+    assert [i.kind for i in branch.issues] == ["unsupported"] and branch.moves[-1].end[0] == 5
+
+
+def test_tool_length_and_rotation_lines_do_not_move_the_tool():
+    for line in ("G43.1 Z50", "G43.2 Z50", "G68 X5 Y5 R30"):
+        r = check(f"G1 X10 F600\n{line}\nX20\n", M)
+        assert r.plan.feed_length == 20 and [i.kind for i in r.issues] == ["unsupported"]
+
+
+def test_canned_cycle_repeats_and_the_height_between_holes():
+    p = parse("G91 G81 X60 R1 Z-2 L3 F100\nG80\n")
+    assert sorted({m.end[0] for m in p.moves}) == [0, 60, 120, 180]
+    p = parse("G0 Z10\nG99 G81 X10 R2 Z-1 F100\nX20\nG80\n")
+    assert [m.end for m in p.moves] == [(0, 0, 10), (10, 0, 10), (10, 0, 2), (20, 0, 2)]
+    p = parse("G0 Z10\nG98 G81 X10 R2 Z-1 F100\nX20\nG80\n")
+    assert [m.end for m in p.moves] == [(0, 0, 10), (10, 0, 10), (20, 0, 10)]
+    assert "unreadable" in kinds("G91 G81 X1 R1 Z-2 L9000000 F100\n")
+
+
+def test_arc_tolerance_and_contradictions():
+    assert kinds("G2 X2000.6 I1000 F600\n") == ["arc-radius"]
+    assert kinds("G2 X2000.4 I1000 F600\n") == []
+    assert kinds("G90.1 G2 X10 I5 F600\n") == ["arc-radius"]
+    assert kinds("G3 X10 R5 I0 J10 F600\n") == ["arc-radius"]
+
+
+def test_the_machine_stands_still_at_m0():
+    p = plan(parse("G1 X50 F6000\nM0\nX100\n"), M)
+    assert p.time == pytest.approx(2 * (50 / 100 + 100 / 500))
+    assert plan(parse("G1 X50 F6000\nX100\n"), M).time == pytest.approx(1.2)
+
+
+def test_moves_before_the_first_g20():
+    assert kinds("G0 X5 Z5\nG20 X1\n") == ["mixed-units"]
+    assert kinds("G20\nG0 X1 Z1\n") == []
+
+
+def test_a_machine_that_cannot_exist(tmp_path, capsys):
+    from gcodecheck.__main__ import main
+    for bad in (0, -1, math.nan, math.inf):
+        for name in ("accel", "rapid", "max_feed"):
+            with pytest.raises(ValueError):
+                Machine(**{name: bad})
+    f = tmp_path / "a.nc"
+    f.write_text("G1 X1 F100\n")
+    for args in (["--accel", "0"], ["--rapid", "0"], ["--max-feed", "0"], ["--jd", "-1"], ["--x", "5", "1"]):
+        with pytest.raises(SystemExit) as e:
+            main([str(f), *args])
+        assert e.value.code == 2

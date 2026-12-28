@@ -43,7 +43,9 @@ def _points(m, tol):
     r = math.hypot(m.start[0] - cx, m.start[1] - cy)
     a0, th = math.atan2(m.start[1] - cy, m.start[0] - cx), sweep(m)
     pts = [m.start, m.end]
-    for k in range(-8, 9):                      # every multiple of 90 deg the arc passes
+    first = min(abs(th), 2 * math.pi)           # later turns only repeat the first
+    lo, hi = sorted((a0, a0 + math.copysign(first, th)))
+    for k in range(math.ceil(lo / (math.pi / 2)), math.floor(hi / (math.pi / 2)) + 1):       # every multiple of 90 deg
         a = k * math.pi / 2
         f = (a - a0) / th
         if 0 < f < 1:
@@ -61,8 +63,8 @@ def _bbox(pts):
 def check(text: str, machine: Machine = Machine(), envelope: Envelope = Envelope(),
           stock_top: float | None = 0.0) -> Report:
     """stock_top: Z of the top of the stock for "rapid into material" (None to skip,
-    e.g. for 3D printers where Z = 0 is the bed)."""
-    prog = parse(text)
+    for 3D printers where Z = 0 is the bed; the file is then read as printers do)."""
+    prog = parse(text, printer=stock_top is None)
     pl = plan(prog, machine)
     issues = list(prog.issues)
     cut_pts, all_pts = [], []
@@ -71,7 +73,7 @@ def check(text: str, machine: Machine = Machine(), envelope: Envelope = Envelope
     over_feed = False
     for m in prog.moves:
         counts[m.kind] = counts.get(m.kind, 0) + 1
-        if m.kind == "dwell":
+        if m.kind in ("dwell", "stop"):
             continue
         pts = _points(m, machine.arc_tolerance)
         all_pts += pts
